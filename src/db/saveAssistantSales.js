@@ -58,31 +58,52 @@ export function previewAssistantSale(db, draft) {
     });
 }
 
+export function previewAssistantSales(db, sales) {
+    return processAssistantSales(db, sales, false);
+}
+
 export function saveAssistantSales(db, sales) {
-    return db.transaction('rw', db.sales, db.payments, async () => {
+    return processAssistantSales(db, sales, true);
+}
+
+function processAssistantSales(db, sales, save) {
+    return db.transaction(save ? 'rw' : 'r', db.sales, db.payments, async () => {
         const dates = [...new Set(sales.map(sale => sale.date))];
-        const existing = await db.sales.where('date').anyOf(dates).toArray();
+        const existing = dates.length ? await db.sales.where('date').anyOf(dates).toArray() : [];
         const comparableSales = existing.filter(sale => Array.isArray(sale.items));
         const seen = new Set(comparableSales.map(sale => saleKey(sale)));
         const seenWithBalance = new Set(comparableSales.map(sale => saleKey(sale, true)));
         const ids = [];
+        const previews = [];
+        const processedCustomers = new Set();
 
-        for (const { previousBalanceCents, expectedOutstandingCents, ...sale } of sales) {
+        for (const draft of sales) {
+            const { previousBalanceCents, expectedOutstandingCents, ...sale } = draft;
             const key = saleKey(sale);
-            if (previousBalanceCents === undefined ? seenWithBalance.has(saleKey(sale, true)) : seen.has(key)) continue;
+            const keyWithBalance = saleKey(sale, true);
+            if (previousBalanceCents === undefined ? seenWithBalance.has(keyWithBalance) : seen.has(key)) {
+                previews.push({ draft, skipReason: 'Duplicate bill' });
+                continue;
+            }
 
-            if (previousBalanceCents === undefined) {
-                ids.push(await db.sales.add(sale));
-                seenWithBalance.add(saleKey(sale, true));
-            } else {
-                const { outstandingCents, openingBalance } = await getOutstanding(db, sale);
+            let invoice = sale;
+            let paymentCents = 0;
+            let outstandingCents;
+            if (previousBalanceCents !== undefined) {
+                if (!save && processedCustomers.has(String(sale.customerId))) {
+                    throw new Error('Put the bill with Bal first when entering multiple bills for one customer.');
+                }
+                const ledger = await getOutstanding(db, sale);
+                outstandingCents = ledger.outstandingCents;
                 if (expectedOutstandingCents !== undefined && outstandingCents !== expectedOutstandingCents) {
                     throw new Error('The customer balance changed. Review the Billing Assistant entry again before saving.');
                 }
-                const { invoice, paymentCents } = reconcileSale(sale, outstandingCents, previousBalanceCents);
-                if (openingBalance !== undefined) invoice.openingBalance = openingBalance;
+                ({ invoice, paymentCents } = reconcileSale(sale, outstandingCents, previousBalanceCents));
+                if (ledger.openingBalance !== undefined) invoice.openingBalance = ledger.openingBalance;
+            }
+            previews.push({ draft, outstandingCents, paymentCents, totalCents: Math.round(invoice.grandTotal * 100) });
+            if (save) {
                 const id = await db.sales.add(invoice);
-                seenWithBalance.add(saleKey(invoice, true));
                 if (paymentCents > 0) {
                     await db.payments.add({
                         id: `assistant-sale-payment:${id}`,
@@ -94,9 +115,11 @@ export function saveAssistantSales(db, sales) {
                 }
                 ids.push(id);
             }
+            processedCustomers.add(String(sale.customerId));
             seen.add(key);
+            seenWithBalance.add(saleKey(invoice, true));
         }
 
-        return { ids, skipped: sales.length - ids.length };
+        return save ? { ids, skipped: sales.length - ids.length } : previews;
     });
 }

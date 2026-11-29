@@ -2,23 +2,24 @@ import { Link } from 'react-router-dom';
 import { useState } from 'react';
 import { Sparkles } from 'lucide-react';
 import billingCodes from '../data/billingCodes.json';
-import { detectBillingEntry, parseBillingBatch, parsePaymentBatch } from '../utils/parseBillingDraft';
+import { parseBillingEntries } from '../utils/parseBillingDraft';
 import { db } from '../db/db';
-import { previewAssistantPayments, saveAssistantPayments } from '../db/assistantPayments';
+import { reviewBillingEntries, saveBillingEntries } from '../db/billingAssistantReview';
 
 const formatCents = (cents) => `RM ${(cents / 100).toFixed(2)}`;
 
-export default function BillingAssistant({ customers, products, open, hasItems, isSaving, onApply, onSaveBatch }) {
+export default function BillingAssistant({ customers, products, open, isSaving, onApply, prepareSale }) {
     const [input, setInput] = useState('');
     const [error, setError] = useState('');
     const [message, setMessage] = useState('');
-    const [paymentPreviews, setPaymentPreviews] = useState(null);
+    const [review, setReview] = useState(null);
     const [paymentBusy, setPaymentBusy] = useState(false);
     const busy = isSaving || paymentBusy;
     const ready = Boolean(customers && products);
-    const { isBatch, isPayment } = detectBillingEntry(input);
-    const payable = paymentPreviews?.filter(payment => !payment.skipReason) ?? [];
-    const totalCents = payable.reduce((sum, payment) => sum + payment.amountCents, 0);
+    const canConfirm = review && (
+        review.billPreviews.some(bill => !bill.skipReason) ||
+        review.paymentPreviews.some(payment => !payment.skipReason)
+    );
 
     const prepareBills = async (event) => {
         event.preventDefault();
@@ -27,42 +28,27 @@ export default function BillingAssistant({ customers, products, open, hasItems, 
         setMessage('');
         setPaymentBusy(true);
         try {
-            if (paymentPreviews) {
-                if (!payable.length) return;
-
-                await saveAssistantPayments(db, paymentPreviews);
-                const count = payable.length;
-                const skipped = paymentPreviews.length - count;
-                const savedMessage = `${count} ${count === 1 ? 'payment' : 'payments'} recorded for ${formatCents(totalCents)}.`;
-                setMessage(skipped ? `${savedMessage} ${skipped} skipped.` : savedMessage);
+            if (review) {
+                if (!canConfirm) return;
+                const { billsSaved, paymentsSaved } = await saveBillingEntries(db, review);
+                const skipped = review.billPreviews.length + review.paymentPreviews.length -
+                    billsSaved - review.paymentPreviews.filter(payment => !payment.skipReason).length;
+                setMessage(`Bills saved: ${billsSaved}. Payments recorded: ${paymentsSaved}.${skipped ? ` Entries skipped: ${skipped}.` : ''}`);
                 setInput('');
-                setPaymentPreviews(null);
+                setReview(null);
                 return;
             }
 
-            if (isPayment) {
-                const drafts = parsePaymentBatch(input, customers, billingCodes);
-                setPaymentPreviews(await previewAssistantPayments(db, drafts));
+            const entries = parseBillingEntries(input, customers, products, billingCodes);
+            if (entries.length === 1 && entries[0].type === 'bill') {
+                await onApply(entries[0].draft);
+                setMessage('Review the invoice and any calculated payment below, then select Save.');
                 return;
             }
 
-            const drafts = parseBillingBatch(input, customers, products, billingCodes);
-            if (drafts.length === 1) {
-                await onApply(drafts[0]);
-                setMessage('Bill details filled in. Review the invoice and select Save to record the sale and any calculated payment.');
-                return;
-            }
-
-            const result = await onSaveBatch(drafts);
-            if (!result) return;
-
-            const { ids, skipped } = result;
-            const savedMessage = ids.length === 1 ? '1 bill saved to Sales.' : `${ids.length} bills saved to Sales.`;
-            const skippedMessage = skipped === 1 ? '1 duplicate skipped.' : `${skipped} duplicates skipped.`;
-            setInput('');
-            setMessage(skipped ? `${savedMessage} ${skippedMessage}` : savedMessage);
+            setReview(await reviewBillingEntries(db, entries, prepareSale));
         } catch (draftError) {
-            setPaymentPreviews(null);
+            setReview(null);
             setError(draftError.message);
         } finally {
             setPaymentBusy(false);
@@ -80,7 +66,7 @@ export default function BillingAssistant({ customers, products, open, hasItems, 
                     Bill or payment shorthand
                 </label>
                 <p id="billing-format" className="text-sm text-gray-600">
-                    Enter the date once on the first line. For payments, enter each customer code and remaining balance, for example HPL Bal 2500. For bills, enter the customer code, items and optional Bal for the previous balance after payment, before adding the new bill. Put --- between customers and submit bills and payments separately.
+                    Enter the date once. For a bill and payment together, enter the customer code, bill items, then Bal with the remaining balance before adding the new bill. For a payment only, use HPL Bal 2500. Put --- between entries.
                 </p>
                 <textarea
                     id="billing-shorthand"
@@ -90,11 +76,11 @@ export default function BillingAssistant({ customers, products, open, hasItems, 
                     value={input}
                     onChange={(event) => {
                         setInput(event.target.value);
-                        setPaymentPreviews(null);
+                        setReview(null);
                         setError('');
                         setMessage('');
                     }}
-                    placeholder={'01/01/26\nHPL\nAPH 2kg 8.00\nBal 0\n---\nSHB\nATH 1pc 6.00\nBal 0'}
+                    placeholder={'01/01/26\nHPL\nAPH 2kg 8.00\nBal 0\n---\nSHB Bal 1200'}
                     className="w-full rounded-md border border-gray-300 p-3 font-mono text-sm"
                 />
                 {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
@@ -104,12 +90,42 @@ export default function BillingAssistant({ customers, products, open, hasItems, 
                     </Link>
                 )}
                 {message && <p role="status" className="text-sm text-green-700">{message}</p>}
-                {paymentPreviews && (
+                {review && (
                     <div className="space-y-3 rounded-md border border-blue-200 bg-blue-50 p-3 text-sm" role="status">
-                        <p className="font-medium">Payments on {paymentPreviews[0].draft.date.split('-').reverse().join('/')}</p>
-                        {paymentPreviews.map(payment => (
+                        <p className="font-medium">
+                            Review for {(review.billPreviews[0] ?? review.paymentPreviews[0]).draft.date.split('-').reverse().join('/')}
+                        </p>
+                        {review.billPreviews.map(({ draft, skipReason, totalCents, paymentCents, outstandingCents }, index) => (
+                            <div key={index} className="border-b border-blue-200 pb-2">
+                                <p className="font-medium">{customers.find(customer => customer.id === draft.customerId)?.name} · Bill</p>
+                                {skipReason ? <p>{skipReason}</p> : (<>
+                                    <ul className="mt-1 text-gray-700">
+                                        {draft.items.map((item, itemIndex) => (
+                                            <li key={itemIndex}>
+                                                {products.find(product => product.id === item.productId)?.name} · {item.qty} {item.unit} × {formatCents(Math.round(item.price * 100))}
+                                            </li>
+                                        ))}
+                                    </ul>
+                                    <dl className="mt-1 grid grid-cols-2 gap-1">
+                                        <dt>New bill subtotal</dt>
+                                        <dd>{formatCents(Math.round(draft.subtotal * 100))}</dd>
+                                        {draft.previousBalanceCents !== undefined && <>
+                                            <dt>Outstanding before this bill</dt>
+                                            <dd>{formatCents(outstandingCents)}</dd>
+                                            <dt>Payment received</dt>
+                                            <dd>{formatCents(paymentCents)}</dd>
+                                            <dt>Balance after payment</dt>
+                                            <dd>{formatCents(draft.previousBalanceCents)}</dd>
+                                        </>}
+                                        <dt>Total due with new bill</dt>
+                                        <dd className="font-bold">{formatCents(totalCents)}</dd>
+                                    </dl>
+                                </>)}
+                            </div>
+                        ))}
+                        {review.paymentPreviews.map(payment => (
                             <div key={payment.draft.customerId} className="border-t border-blue-200 pt-2">
-                                <p className="font-medium">{payment.draft.customerName}</p>
+                                <p className="font-medium">{payment.draft.customerName} · Payment</p>
                                 {payment.skipReason ? (
                                     <p>{payment.skipReason}</p>
                                 ) : (
@@ -124,15 +140,15 @@ export default function BillingAssistant({ customers, products, open, hasItems, 
                                 )}
                             </div>
                         ))}
-                        <p className="font-bold">{payable.length ? `Total to record ${formatCents(totalCents)}` : 'No new payments to record.'}</p>
+                        {!canConfirm && <p>No new entries to record.</p>}
                     </div>
                 )}
-                {(!paymentPreviews || payable.length > 0) && <button
+                {(!review || canConfirm) && <button
                     type="submit"
                     disabled={!ready || busy || !input.trim()}
                     className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800 disabled:opacity-50"
                 >
-                    {paymentPreviews ? (payable.length === 1 ? 'Confirm payment' : 'Confirm payments') : isPayment ? (isBatch ? 'Review payments' : 'Review payment') : isBatch ? 'Save all bills' : hasItems ? 'Review entry' : 'Prepare entry'}
+                    {review ? 'Confirm entries' : 'Review entries'}
                 </button>}
                 {!ready && <p role="status" className="text-sm text-gray-600">Loading customers and products…</p>}
             </form>

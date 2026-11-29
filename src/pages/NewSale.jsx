@@ -126,22 +126,10 @@ export default function NewSale() {
         setPaidAmount(0);
     };
 
-    const saveBillingBatch = async (drafts) => {
-        if (saveInProgress.current) return null;
-        saveInProgress.current = true;
-        setIsSaving(true);
-        try {
-            const sales = drafts.map(draft => {
-                const subtotal = Number(calculateSubtotal(draft.items).toFixed(2));
-                const grandTotal = subtotal;
-                if (!Number.isFinite(grandTotal)) throw new Error('The bill total is too large.');
-                return { ...draft, subtotal, grandTotal, prevBalance: 0, paidAmount: 0, memo: '' };
-            });
-            return await saveAssistantSales(db, sales);
-        } finally {
-            saveInProgress.current = false;
-            setIsSaving(false);
-        }
+    const prepareBillingSale = (draft) => {
+        const subtotal = Number(calculateSubtotal(draft.items).toFixed(2));
+        if (!Number.isFinite(subtotal)) throw new Error('The bill total is too large.');
+        return { ...draft, subtotal, grandTotal: subtotal, prevBalance: 0, paidAmount: 0, memo: '' };
     };
 
     const handleSave = async (shouldPrint = false) => {
@@ -364,10 +352,9 @@ export default function NewSale() {
                             customers={customers}
                             products={products}
                             open={searchParams.get('assistant') === '1'}
-                            hasItems={items.length > 0}
                             isSaving={isSaving}
                             onApply={applyBillingDraft}
-                            onSaveBatch={saveBillingBatch}
+                            prepareSale={prepareBillingSale}
                         />
                     )}
                     {/* Sale Details Card */}

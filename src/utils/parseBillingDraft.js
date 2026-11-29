@@ -18,39 +18,27 @@ function lookupRecord(code, aliases, records, type) {
 
 const PAYMENT_START = /^[a-z]{3}\s+bal(?:[\s:]|$)/i;
 
-export function detectBillingEntry(input) {
-    const [, ...lines] = input.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-    let previous = '';
-    let isBatch = false;
-    let isPayment = false;
-    for (const line of lines) {
-        if (SEPARATOR_LINE.test(line)) isBatch = true;
-        if (PAYMENT_START.test(line) || (CUSTOMER_LINE.test(previous) && PAYMENT_START.test(`${previous} ${line}`))) {
-            isPayment = true;
-        }
-        previous = line;
-    }
-    return { isBatch, isPayment };
-}
-
-export function parsePaymentBatch(input, customers, codes) {
-    const { date, blocks } = parseEntryBlocks(input, 'payment');
-    const customerIds = new Set();
+export function parseBillingEntries(input, customers, products, codes) {
+    const { date, blocks } = parseEntryBlocks(input, 'entry');
     return blocks.map(block => {
+        const [first, second] = block;
+        const paymentStart = first && (PAYMENT_START.test(first.text) ||
+            (CUSTOMER_LINE.test(first.text) && BALANCE_PREFIX.test(second?.text ?? '')));
+        if (!paymentStart) {
+            return { type: 'bill', draft: parseBill(block, date, customers, products, codes) };
+        }
+
         const entry = block.map(line => line.text).join(' ');
         const match = entry.match(/^([a-z]{3})\s+(bal(?:[\s:]|$).*)$/i);
-        const balanceMatch = match?.[2].match(BALANCE_LINE);
-        const balance = balanceMatch ? Number(balanceMatch[1]) : NaN;
+        const balance = Number(match?.[2].match(BALANCE_LINE)?.[1]);
         const remainingCents = Math.round(balance * 100);
         if (!Number.isSafeInteger(remainingCents) || balance < 0) {
-            throw new Error(`Line ${block[0]?.number ?? 2}: Enter a customer code and remaining balance for each payment, for example HPL Bal 2500. Submit invoices separately.`);
+            throw new Error(`Line ${first.number}: Enter a customer code and remaining balance, for example HPL Bal 2500. Put any bill items before Bal.`);
         }
 
         const code = match[1].toUpperCase();
         const customer = lookupRecord(code, codes.customers, customers, 'Customer');
-        if (customerIds.has(customer.id)) throw new Error(`Customer ${code} appears more than once. Enter one remaining balance per customer.`);
-        customerIds.add(customer.id);
-        return { date, customerId: customer.id, customerName: customer.name, remainingCents };
+        return { type: 'payment', draft: { date, customerId: customer.id, customerName: customer.name, remainingCents } };
     });
 }
 
