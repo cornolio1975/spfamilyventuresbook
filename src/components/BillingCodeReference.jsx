@@ -3,7 +3,7 @@ import { Package, Store, Users } from 'lucide-react';
 import { db, useLiveQuery } from '../db/hooks';
 import { vendorCodeRows } from '../utils/vendorCodes.js';
 import billingCodes from '../data/billingCodes.json';
-import { resolveBillingRecord } from '../utils/resolveBillingRecord.js';
+import { billingCodeRecords } from '../utils/billingCatalogCodes.js';
 
 const catalogs = [
     { key: 'customers', label: 'Customer Codes', column: 'Customer', icon: Users },
@@ -20,11 +20,8 @@ function CodeList({ catalog }) {
             code,
             name: vendor.name,
         }))
-        : Object.entries(billingCodes[catalog.key])
-            .map(([code, reference]) => ({
-                code,
-                name: resolveBillingRecord(reference, records ?? [])?.name,
-            }));
+        : Array.from(billingCodeRecords(billingCodes[catalog.key], records ?? []),
+            ([code, record]) => ({ code, name: record?.name }));
     const query = search.trim().toLowerCase();
     const rows = catalogRows
         .filter(({ code, name }) => name && `${code} ${name}`.toLowerCase().includes(query))

@@ -2,6 +2,7 @@ import { customerOutstandingCents } from '../utils/customerOutstanding';
 import React, { useState, useRef } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/db';
+import { saveBillingCatalogRecords } from '../db/billingCatalog';
 import { formatDateShort } from '../utils/dateUtils';
 import { Plus, Edit, Trash2, Upload, Download, Search, Phone, Mail, MapPin, DollarSign, Wallet, History } from 'lucide-react';
 
@@ -53,9 +54,9 @@ export default function Customers() {
         e.preventDefault();
         try {
             if (editingCustomer) {
-                await db.customers.update(editingCustomer.id, formData);
+                await saveBillingCatalogRecords('customers', [{ ...formData, id: editingCustomer.id }], { update: true });
             } else {
-                await db.customers.add(formData);
+                await saveBillingCatalogRecords('customers', [formData]);
             }
             handleCloseModal();
         } catch (error) {
@@ -167,7 +168,7 @@ export default function Customers() {
             try {
                 const data = JSON.parse(e.target.result);
                 if (Array.isArray(data)) {
-                    await db.customers.bulkPut(data);
+                    await saveBillingCatalogRecords('customers', data);
                     alert('Customers imported successfully!');
                 } else {
                     alert('Invalid file format');

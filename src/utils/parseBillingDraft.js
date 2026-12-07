@@ -1,5 +1,5 @@
 import { resolveVendorCode } from './vendorCodes.js';
-import { resolveBillingRecord } from './resolveBillingRecord.js';
+import { billingCodeRecords } from './billingCatalogCodes.js';
 import { hasBillableAmount } from './billingItemAmount.js';
 
 const DATE_LINE = /^(?:date\s*:?\s*)?(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/i;
@@ -9,9 +9,10 @@ const ITEM_LINE = /^(?:([a-z]{3})\s+)?([a-z]{3})\s+(\d+(?:\.\d+)?)\s*(kg|pcs?)\s
 const BALANCE_LINE = /^bal(?:\s*:\s*|\s+)(?:rm\s*)?(-?\d+(?:\.\d{1,2})?)$/i;
 
 function lookupRecord(code, aliases, records, type) {
-    if (!Object.hasOwn(aliases, code)) throw new Error(`Unknown ${type} code ${code}.`);
+    const catalog = billingCodeRecords(aliases, records);
+    if (!catalog.has(code)) throw new Error(`Unknown ${type} code ${code}.`);
 
-    const record = resolveBillingRecord(aliases[code], records);
+    const record = catalog.get(code);
     if (!record) throw new Error(`${type} ${code} is missing from the catalog.`);
     return record;
 }
@@ -52,8 +53,7 @@ export function getVendorHandoff(input, vendors, customers, codes) {
     for (const [first] of blocks) {
         const code = first?.text.match(/^(V-[^\s:,]+|[a-z]{3})(?=$|[:,]?\s)/i)?.[1].toUpperCase();
         if (!code || !resolveVendorCode(code, vendors)) continue;
-        const customer = Object.hasOwn(codes.customers, code) &&
-            resolveBillingRecord(codes.customers[code], customers);
+        const customer = billingCodeRecords(codes.customers, customers).get(code);
         if (customer) return 'ambiguous';
         vendorEntries++;
     }
