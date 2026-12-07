@@ -1,3 +1,5 @@
+import billingCodes from '../data/billingCodes.json';
+import { assignBillingCode } from './billingCatalogCodes.js';
 const collections = [
     'customers', 'products', 'sales', 'settings',
     'vendors', 'vendor_purchases', 'payments', 'vendor_payments',
@@ -98,14 +100,20 @@ export async function importBackup(db, file, confirmImport) {
         await db.transaction('rw', names.map(name => db.table(name)), async () => {
             for (const name of names) {
                 const table = db.table(name);
+                const aliases = Object.hasOwn(billingCodes, name) ? billingCodes[name] : null;
+                const catalog = aliases ? await table.toArray() : null;
                 for (const row of data[name]) {
                     const alternateId = typeof row.id === 'number' ? String(row.id) : Number(row.id);
                     const existing = await table.get(row.id) ??
                         (String(alternateId) === String(row.id) ? await table.get(alternateId) : undefined);
                     if (existing === undefined) {
-                        await table.add(row);
+                        const entry = aliases ? { ...row, code: assignBillingCode(row, null, aliases, catalog) } : row;
+                        await table.add(entry);
+                        catalog?.push(entry);
                         added++;
-                    } else if (JSON.stringify(sortKeys(existing)) === JSON.stringify(sortKeys(row))) {
+                    } else if (JSON.stringify(sortKeys(existing)) === JSON.stringify(sortKeys(
+                        aliases && (!row.code || !existing.code) ? { ...row, code: existing.code } : row
+                    ))) {
                         skipped++;
                     } else if (name === 'settings') {
                         keptSettings++;

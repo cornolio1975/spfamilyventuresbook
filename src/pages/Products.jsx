@@ -1,6 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/db';
+import { saveBillingCatalogRecords } from '../db/billingCatalog';
 import { Plus, Edit, Trash2, Upload, Download, Search } from 'lucide-react';
 
 export default function Products() {
@@ -32,17 +33,9 @@ export default function Products() {
     const handleSubmit = async (e) => {
         e.preventDefault();
         try {
-            if (editingProduct) {
-                await db.products.update(editingProduct.id, {
-                    name: formData.name,
-                    price: parseFloat(formData.price)
-                });
-            } else {
-                await db.products.add({
-                    name: formData.name,
-                    price: parseFloat(formData.price)
-                });
-            }
+            const product = { name: formData.name, price: parseFloat(formData.price) };
+            if (editingProduct) product.id = editingProduct.id;
+            await saveBillingCatalogRecords('products', [product], { update: Boolean(editingProduct) });
             handleCloseModal();
         } catch (error) {
             console.error('Failed to save product:', error);
@@ -77,7 +70,7 @@ export default function Products() {
             try {
                 const data = JSON.parse(e.target.result);
                 if (Array.isArray(data)) {
-                    await db.products.bulkPut(data);
+                    await saveBillingCatalogRecords('products', data);
                     alert('Products imported successfully!');
                 } else {
                     alert('Invalid file format');

@@ -1,21 +1,23 @@
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useState } from 'react';
 import { Sparkles } from 'lucide-react';
 import billingCodes from '../data/billingCodes.json';
-import { parseBillingEntries } from '../utils/parseBillingDraft';
+import { getVendorHandoff, parseBillingEntries } from '../utils/parseBillingDraft';
 import { db } from '../db/db';
 import { reviewBillingEntries, saveBillingEntries } from '../db/billingAssistantReview';
 
 const formatCents = (cents) => `RM ${(cents / 100).toFixed(2)}`;
 
-export default function BillingAssistant({ customers, products, open, isSaving, onApply, prepareSale }) {
+export default function BillingAssistant({ customers, products, vendors, open, isSaving, onApply, prepareSale }) {
+    const navigate = useNavigate();
     const [input, setInput] = useState('');
     const [error, setError] = useState('');
     const [message, setMessage] = useState('');
+    const [customerOnly, setCustomerOnly] = useState(false);
     const [review, setReview] = useState(null);
     const [paymentBusy, setPaymentBusy] = useState(false);
     const busy = isSaving || paymentBusy;
-    const ready = Boolean(customers && products);
+    const ready = Boolean(customers && products && vendors);
     const canConfirm = review && (
         review.billPreviews.some(bill => !bill.skipReason) ||
         review.paymentPreviews.some(payment => !payment.skipReason)
@@ -35,10 +37,22 @@ export default function BillingAssistant({ customers, products, open, isSaving, 
                     billsSaved - review.paymentPreviews.filter(payment => !payment.skipReason).length;
                 setMessage(`Bills saved: ${billsSaved}. Payments recorded: ${paymentsSaved}.${skipped ? ` Entries skipped: ${skipped}.` : ''}`);
                 setInput('');
+                setCustomerOnly(false);
                 setReview(null);
                 return;
             }
 
+            const handoff = !customerOnly && getVendorHandoff(input, vendors, customers, billingCodes);
+            if (handoff === 'vendor') {
+                navigate('/vendor-bills?assistant=1', { state: { vendorPaymentInput: input } });
+                return;
+            }
+            if (handoff === 'ambiguous') {
+                throw new Error('A code matches both a customer and a vendor. Use Bill Assistant for vendor entries or specify that this batch is for customers.');
+            }
+            if (handoff === 'mixed') {
+                throw new Error('Enter customer and vendor batches separately. Keep the date on the first line of each batch.');
+            }
             const entries = parseBillingEntries(input, customers, products, billingCodes);
             if (entries.length === 1 && entries[0].type === 'bill') {
                 await onApply(entries[0].draft);
@@ -66,7 +80,7 @@ export default function BillingAssistant({ customers, products, open, isSaving, 
                     Bill or payment shorthand
                 </label>
                 <p id="billing-format" className="text-sm text-gray-600">
-                    Enter the date once. For a bill and payment together, enter the customer code, bill items, then Bal with the remaining balance before adding the new bill. For a payment only, use HPL Bal 2500. Put --- between entries.
+                    Vendor codes open Bill Assistant for review. Enter the date once. For a bill and payment together, enter the customer code, bill items, then Bal with the remaining balance before adding the new bill. For a payment only, use HPL Bal 2500. Put --- between entries.
                 </p>
                 <textarea
                     id="billing-shorthand"
@@ -76,6 +90,7 @@ export default function BillingAssistant({ customers, products, open, isSaving, 
                     value={input}
                     onChange={(event) => {
                         setInput(event.target.value);
+                        setCustomerOnly(false);
                         setReview(null);
                         setError('');
                         setMessage('');
@@ -84,11 +99,18 @@ export default function BillingAssistant({ customers, products, open, isSaving, 
                     className="w-full rounded-md border border-gray-300 p-3 font-mono text-sm"
                 />
                 {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
-                {error.startsWith('Unknown Customer code') && (
-                    <Link to="/vendor-bills?assistant=1" state={{ vendorPaymentInput: input }} className="inline-block text-sm font-medium text-blue-800 underline">
-                        Open Bill Assistant for vendor payments
-                    </Link>
+                {error.startsWith('A code matches both') && (
+                    <button type="button" className="block text-sm font-medium text-blue-800 underline"
+                        onClick={() => {
+                            setCustomerOnly(true);
+                            setError('');
+                        }}>
+                        Treat this batch as customer entries
+                    </button>
                 )}
+                <Link to="/vendor-bills?assistant=1" state={{ vendorPaymentInput: input }} className="inline-block text-sm font-medium text-blue-800 underline">
+                    Open Bill Assistant for vendor bills or payments
+                </Link>
                 {message && <p role="status" className="text-sm text-green-700">{message}</p>}
                 {review && (
                     <div className="space-y-3 rounded-md border border-blue-200 bg-blue-50 p-3 text-sm" role="status">
@@ -150,7 +172,7 @@ export default function BillingAssistant({ customers, products, open, isSaving, 
                 >
                     {review ? 'Confirm entries' : 'Review entries'}
                 </button>}
-                {!ready && <p role="status" className="text-sm text-gray-600">Loading customers and products…</p>}
+                {!ready && <p role="status" className="text-sm text-gray-600">Loading customers, vendors and products…</p>}
             </form>
         </details>
     );

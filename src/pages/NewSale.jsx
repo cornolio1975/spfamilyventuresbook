@@ -16,6 +16,7 @@ export default function NewSale() {
     const navigate = useNavigate();
     const settings = useSettings();
     const customers = useLiveQuery(() => db.customers.toArray());
+    const vendors = useLiveQuery(() => db.vendors.toArray());
     const products = useLiveQuery(() => db.products.toArray());
 
     const [saleDate, setSaleDate] = useState(formatDateShort(new Date()));
@@ -350,6 +351,7 @@ export default function NewSale() {
                     {!id && (
                         <BillingAssistant
                             customers={customers}
+                            vendors={vendors}
                             products={products}
                             open={searchParams.get('assistant') === '1'}
                             isSaving={isSaving}
