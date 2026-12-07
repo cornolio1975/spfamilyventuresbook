@@ -46,6 +46,21 @@ const VENDOR_CODE_LINE = /^(?:[a-z]{3}|V-[^\s:,]+)$/i;
 const BALANCE_PREFIX = /^bal(?:[\s:]|$)/i;
 const VENDOR_ITEM_LINE = /^([a-z]{3})\s+(\d+(?:\.\d+)?)\s*(kg|pcs?)\s+(?:rm\s*)?(\d+(?:\.\d{1,2})?):?$/i;
 
+export function getVendorHandoff(input, vendors, customers, codes) {
+    const { blocks } = parseEntryBlocks(input, 'entry');
+    let vendorEntries = 0;
+    for (const [first] of blocks) {
+        const code = first?.text.match(/^(V-[^\s:,]+|[a-z]{3})(?=$|[:,]?\s)/i)?.[1].toUpperCase();
+        if (!code || !resolveVendorCode(code, vendors)) continue;
+        const customer = Object.hasOwn(codes.customers, code) &&
+            resolveBillingRecord(codes.customers[code], customers);
+        if (customer) return 'ambiguous';
+        vendorEntries++;
+    }
+    if (!vendorEntries) return null;
+    return vendorEntries === blocks.length ? 'vendor' : 'mixed';
+}
+
 export function hasVendorBillItems(input) {
     const [, ...lines] = input.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
     return lines.some((line, index) =>
