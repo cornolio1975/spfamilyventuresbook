@@ -11,17 +11,72 @@ const catalogs = [
     { key: 'products', label: 'Item Codes', column: 'Item', icon: Package },
 ];
 
+function CustomerPhoneEditor({ customer }) {
+    const savedPhone = customer.contact ?? '';
+    const [draft, setDraft] = useState(null);
+    const [saving, setSaving] = useState(false);
+    const [status, setStatus] = useState('');
+    const phone = draft ?? savedPhone;
+    const canSave = !saving && phone.trim() !== savedPhone;
+
+    async function savePhone(event) {
+        event.preventDefault();
+        if (!canSave) return;
+
+        setSaving(true);
+        setStatus('');
+        try {
+            const updated = await db.customers.update(customer.id, { contact: phone.trim() });
+            if (!updated) throw new Error('Customer no longer exists.');
+            setDraft(null);
+            setStatus('Saved');
+        } catch {
+            setStatus('Could not save phone number.');
+        } finally {
+            setSaving(false);
+        }
+    }
+
+    return (
+        <form onSubmit={savePhone} className="min-w-32">
+            <div className="flex flex-wrap items-center gap-1">
+                <input
+                    aria-label={`Phone number for ${customer.name}`}
+                    type="tel"
+                    autoComplete="off"
+                    value={phone}
+                    disabled={saving}
+                    onChange={(event) => {
+                        setDraft(event.target.value);
+                        setStatus('');
+                    }}
+                    className="w-32 rounded-md border border-gray-300 px-2 py-1 text-base"
+                />
+                <button
+                    type="submit"
+                    disabled={!canSave}
+                    className="rounded-md bg-blue-700 px-2 py-1 font-medium text-white disabled:bg-gray-200 disabled:text-gray-600"
+                >
+                    {saving ? 'Saving…' : 'Save'}
+                </button>
+            </div>
+            {status && <span role="status" className="mt-1 block text-xs">{status}</span>}
+        </form>
+    );
+}
+
 function CodeList({ catalog }) {
     const [search, setSearch] = useState('');
     const records = useLiveQuery(() => db[catalog.key].toArray(), [catalog.key]);
 
+    const showPhone = catalog.key === 'customers';
     const catalogRows = catalog.key === 'vendors'
         ? vendorCodeRows(records ?? []).map(({ code, vendor }) => ({
             code,
             name: vendor.name,
         }))
         : Array.from(billingCodeRecords(billingCodes[catalog.key], records ?? []),
-            ([code, record]) => ({ code, name: record?.name }));
+            ([code, record]) => ({ code, name: record?.name, record }));
     const query = search.trim().toLowerCase();
     const rows = catalogRows
         .filter(({ code, name }) => name && `${code} ${name}`.toLowerCase().includes(query))
@@ -39,19 +94,25 @@ function CodeList({ catalog }) {
                 />
             </label>
             {records && rows.length > 0 ? (
-                <div className="max-h-[50vh] overflow-y-auto">
+                <div className="max-h-[50vh] overflow-auto">
                     <table className="w-full text-left text-sm">
                         <thead className="sticky top-0 bg-gray-100 text-gray-700">
                             <tr>
                                 <th scope="col" className="px-3 py-2">Code</th>
                                 <th scope="col" className="px-3 py-2">{catalog.column}</th>
+                                {showPhone && <th scope="col" className="px-3 py-2">Phone number</th>}
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-gray-100">
-                            {rows.map(({ code, name }) => (
+                            {rows.map(({ code, name, record }) => (
                                 <tr key={code}>
                                     <td className="px-3 py-2 font-mono font-semibold text-blue-800">{code}</td>
                                     <td className="px-3 py-2 text-gray-800">{name}</td>
+                                    {showPhone && (
+                                        <td className="px-3 py-2">
+                                            <CustomerPhoneEditor key={record.id} customer={record} />
+                                        </td>
+                                    )}
                                 </tr>
                             ))}
                         </tbody>
