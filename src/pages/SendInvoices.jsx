@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
 import InvoiceView from '../components/InvoiceView';
@@ -30,7 +30,7 @@ function InvoiceDelivery({ sale, customer, products, settings }) {
     const invoiceNumber = `INV-${getInvoiceNumber(sale.id, settings.invoiceStart)}`;
     const { subtotal, prevBalance, paidAmount, grandTotal, balanceDue } = getInvoiceAmounts(sale);
     const phone = getWhatsAppNumber(customer.contact);
-    const chatUrl = phone ? `https://wa.me/${phone}` : null;
+    const chatUrl = phone ? `https://web.whatsapp.com/send?phone=${phone}` : null;
     const message = [
         `Hello ${customer.name}, here is the summary for invoice ${invoiceNumber} dated ${sale.date}.`,
         `Grand total: RM ${grandTotal.toFixed(2)}`,
@@ -39,7 +39,7 @@ function InvoiceDelivery({ sale, customer, products, settings }) {
         'Thank you.'
     ].join('\n');
 
-    const prepareImage = async () => {
+    const prepareImage = useCallback(async () => {
         const invoice = invoiceRef.current;
         setIsCapturing(true);
         setError('');
@@ -57,7 +57,15 @@ function InvoiceDelivery({ sale, customer, products, settings }) {
         } finally {
             if (mounted.current) setIsCapturing(false);
         }
-    };
+    }, []);
+
+    useEffect(() => {
+        let cancelled = false;
+        queueMicrotask(() => {
+            if (!cancelled) void prepareImage();
+        });
+        return () => { cancelled = true; };
+    }, [prepareImage]);
 
     const invoice = (
         <InvoiceView settings={settings} customer={customer} saleDate={sale.date} id={sale.id}
@@ -72,7 +80,7 @@ function InvoiceDelivery({ sale, customer, products, settings }) {
                 {chatUrl ? (
                     <>
                         <p className="mt-1 text-sm text-gray-700">WhatsApp +{phone} · Balance due RM {balanceDue.toFixed(2)}</p>
-                        <p className="mt-2 text-sm text-gray-600">Download the invoice image and attach it in the customer’s WhatsApp chat. Then send the prefilled balance message separately.</p>
+                        <p className="mt-2 text-sm text-gray-600">Download the invoice image and attach it in the customer’s WhatsApp chat. You can also open a prefilled balance message.</p>
                     </>
                 ) : (
                     <p role="status" className="mt-1 text-sm text-red-700">Add a valid WhatsApp number under Customers for {customer.name}.</p>
@@ -90,9 +98,9 @@ function InvoiceDelivery({ sale, customer, products, settings }) {
                     )}
                     {chatUrl && (
                         <>
-                            <a href={chatUrl} target="_blank" rel="noopener noreferrer" className={`${actionClass} border-green-700 text-green-800`}>Open WhatsApp Chat</a>
-                            <a href={`${chatUrl}?text=${encodeURIComponent(message)}`} target="_blank" rel="noopener noreferrer"
-                                className={`${actionClass} border-green-700 bg-green-700 text-white`}>Send Balance Message</a>
+                            <a href={chatUrl} target="_blank" rel="noopener noreferrer" className={`${actionClass} border-green-700 text-green-800`}>Open WhatsApp Web</a>
+                            <a href={`${chatUrl}&text=${encodeURIComponent(message)}`} target="_blank" rel="noopener noreferrer"
+                                className={`${actionClass} border-green-700 bg-green-700 text-white`}>Open Balance Message</a>
                         </>
                     )}
                 </div>
@@ -112,8 +120,9 @@ function InvoiceDelivery({ sale, customer, products, settings }) {
 
 export default function SendInvoices() {
     const [date, setDate] = useState(() => formatDateShort(new Date()));
-    const [customerId, setCustomerId] = useState('');
-    const [saleId, setSaleId] = useState('');
+    const [selectedIds, setSelectedIds] = useState([]);
+    const [batch, setBatch] = useState([]);
+    const [batchIndex, setBatchIndex] = useState(0);
     const customers = useLiveQuery(() => db.customers.toArray());
     const products = useLiveQuery(() => db.products.toArray());
     const settings = useSettings();
@@ -123,55 +132,89 @@ export default function SendInvoices() {
     }), [date]);
 
     const invoices = results?.date === date ? results.invoices : undefined;
-    const customerIds = new Set(invoices?.map(sale => String(sale.customerId)));
-    const matchingCustomers = customers?.filter(customer => customerIds.has(String(customer.id)))
-        .sort((a, b) => a.name.localeCompare(b.name));
-    const customer = matchingCustomers?.find(entry => String(entry.id) === customerId);
-    const customerInvoices = invoices?.filter(sale => String(sale.customerId) === customerId) ?? [];
-    const sale = customerInvoices.length === 1 ? customerInvoices[0] : customerInvoices.find(entry => String(entry.id) === saleId);
+    const customersById = new Map(customers?.map(customer => [String(customer.id), customer]));
+    const groups = new Map();
+    for (const sale of invoices ?? []) {
+        const key = String(sale.customerId);
+        const customer = customersById.get(key);
+        if (!groups.has(key)) groups.set(key, { customer, sales: [] });
+        groups.get(key).sales.push(sale);
+    }
+    const customerGroups = [...groups.entries()].sort(([, a], [, b]) =>
+        (a.customer?.name ?? '').localeCompare(b.customer?.name ?? ''));
+    const eligibleBills = customerGroups.flatMap(([, { customer, sales }]) =>
+        getWhatsAppNumber(customer?.contact) ? sales.map(sale => ({ sale, customer })) : []);
+    const selectedBills = eligibleBills.filter(({ sale }) => selectedIds.includes(sale.id));
+    const allSelected = eligibleBills.length > 0 && selectedBills.length === eligibleBills.length;
+    const currentBill = batch[batchIndex];
+
+    function toggleBill(id, checked) {
+        setSelectedIds(previous => checked ? [...previous, id] : previous.filter(entry => entry !== id));
+    }
 
     return (
         <main className="mx-auto max-w-5xl space-y-4 p-4 pb-24">
             <Link to="/sales" className="inline-flex items-center gap-2 text-sm font-medium text-blue-800"><ArrowLeft size={16} /> Sales</Link>
-            <h1 className="text-2xl font-bold text-gray-900">Send Invoices</h1>
-            <div className="grid gap-3 rounded-lg border bg-white p-4 sm:grid-cols-3">
-                <label className="text-sm font-medium">
-                    Invoice Date
+            <h1 className="text-2xl font-bold text-gray-900">Send Bills</h1>
+            <div className="space-y-4 rounded-lg border bg-white p-4">
+                <label className="block max-w-xs text-sm font-medium">
+                    Bill date
                     <input type="date" value={date} className={selectClass} onChange={event => {
                         setDate(event.target.value);
-                        setCustomerId('');
-                        setSaleId('');
+                        setSelectedIds([]);
+                        setBatch([]);
+                        setBatchIndex(0);
                     }} />
                 </label>
-                <label className="text-sm font-medium">
-                    Customer
-                    <select className={selectClass} value={customerId} disabled={!matchingCustomers?.length} onChange={event => {
-                        setCustomerId(event.target.value);
-                        setSaleId('');
-                    }}>
-                        <option value="">Select Customer</option>
-                        {matchingCustomers?.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
-                    </select>
-                </label>
-                {customerInvoices.length > 1 && (
-                    <label className="text-sm font-medium">
-                        Invoice
-                        <select className={selectClass} value={saleId} onChange={event => setSaleId(event.target.value)}>
-                            <option value="">Select Invoice</option>
-                            {customerInvoices.map(entry => (
-                                <option key={entry.id} value={entry.id}>
-                                    INV-{getInvoiceNumber(entry.id, settings.invoiceStart)} · RM {getInvoiceAmounts(entry).balanceDue.toFixed(2)} due
-                                </option>
-                            ))}
-                        </select>
-                    </label>
+                {date && (!invoices || !customers) && <p role="status">Loading bills…</p>}
+                {date && invoices && customers && !customerGroups.length && <p role="status">No bills for this date.</p>}
+                {customers && customerGroups.length > 0 && (
+                    <>
+                        <label className="flex items-center gap-2 font-semibold">
+                            <input type="checkbox" checked={allSelected} disabled={!eligibleBills.length}
+                                onChange={event => setSelectedIds(event.target.checked ? eligibleBills.map(({ sale }) => sale.id) : [])} />
+                            Select all bills with WhatsApp numbers
+                        </label>
+                        <ul className="divide-y rounded-lg border">
+                            {customerGroups.map(([key, { customer, sales }]) => {
+                                const phone = getWhatsAppNumber(customer?.contact);
+                                return (
+                                    <li key={key} className="space-y-2 p-3">
+                                        <h2 className="font-semibold">{customer?.name ?? 'Customer record missing'}</h2>
+                                        <p className="text-sm text-gray-600">{phone ? `WhatsApp +${phone}` : 'A valid WhatsApp number is needed to include these bills.'}</p>
+                                        {sales.map(sale => (
+                                            <label key={sale.id} className="flex items-center gap-2 text-sm">
+                                                <input type="checkbox" checked={Boolean(phone) && selectedIds.includes(sale.id)}
+                                                    disabled={!phone} onChange={event => toggleBill(sale.id, event.target.checked)} />
+                                                INV-{getInvoiceNumber(sale.id, settings.invoiceStart)} · RM {getInvoiceAmounts(sale).balanceDue.toFixed(2)} due
+                                            </label>
+                                        ))}
+                                    </li>
+                                );
+                            })}
+                        </ul>
+                        <button type="button" disabled={!selectedBills.length || !products}
+                            onClick={() => { setBatch(selectedBills); setBatchIndex(0); }}
+                            className={`${actionClass} border-blue-700 bg-blue-700 text-white disabled:opacity-50`}>
+                            Prepare selected bills ({selectedBills.length})
+                        </button>
+                    </>
                 )}
             </div>
-            {date && invoices && customers && !matchingCustomers.length && (
-                <p role="status" className="text-sm text-gray-600">No invoices with a saved customer for this date.</p>
-            )}
-            {sale && customer && products && (
-                <InvoiceDelivery key={sale.id} sale={sale} customer={customer} products={products} settings={settings} />
+            {currentBill && products && (
+                <>
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-white p-3">
+                        <p role="status">Bill {batchIndex + 1} of {batch.length}</p>
+                        <div className="flex gap-2">
+                            <button type="button" disabled={batchIndex === 0} onClick={() => setBatchIndex(batchIndex - 1)}
+                                className={`${actionClass} disabled:opacity-50`}>Previous bill</button>
+                            <button type="button" disabled={batchIndex === batch.length - 1} onClick={() => setBatchIndex(batchIndex + 1)}
+                                className={`${actionClass} disabled:opacity-50`}>Next bill</button>
+                        </div>
+                    </div>
+                    <InvoiceDelivery key={currentBill.sale.id} sale={currentBill.sale} customer={currentBill.customer}
+                        products={products} settings={settings} />
+                </>
             )}
         </main>
     );

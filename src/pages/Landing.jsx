@@ -27,7 +27,7 @@ import poultryLogo from '../assets/poultry_logo.jpg';
 const dashboardLinks = [
     { to: '/vendor-bills', label: 'Vendor Bills', icon: Receipt },
     { to: '/reports', label: 'Reports', icon: TrendingUp },
-    { to: '/sales/send', label: 'Send Invoices', icon: Send },
+    { to: '/sales/send', label: 'Send Bills', icon: Send },
     { to: '/customers', label: 'Customers', icon: Users },
     { to: '/products', label: 'Products', icon: Package },
     { to: '/vendors', label: 'Vendors', icon: Store },

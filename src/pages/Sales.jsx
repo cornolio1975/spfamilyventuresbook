@@ -40,7 +40,7 @@ export default function Sales() {
                 <h1 className="text-2xl font-bold text-gray-800">Sales Dashboard</h1>
                 <div className="flex flex-wrap gap-2">
                     <Link to="/sales/send" className="flex items-center gap-2 rounded-lg border border-green-700 px-3 py-2 font-medium text-green-800 hover:bg-green-50">
-                        <Send size={18} /> Send Invoices
+                        <Send size={18} /> Send Bills
                     </Link>
                     <Link to="/sales/new" className="flex items-center gap-1 rounded-lg bg-blue-600 px-4 py-2 text-white shadow-sm hover:bg-blue-700">
                         <Plus size={18} /> New Sale
