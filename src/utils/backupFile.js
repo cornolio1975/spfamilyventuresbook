@@ -23,6 +23,17 @@ function sortKeys(value) {
     return value;
 }
 
+function recordsMatch(existing, incoming, hasBillingCode) {
+    // Legacy backups can serialize the same record key as either a number or text.
+    const comparable = { ...incoming, id: existing.id };
+    if (hasBillingCode) {
+        // The importer assigns codes from the destination catalog. A retry may see
+        // a different code even when all of the business fields match.
+        comparable.code = existing.code;
+    }
+    return JSON.stringify(sortKeys(existing)) === JSON.stringify(sortKeys(comparable));
+}
+
 async function checksum(data) {
     const bytes = new TextEncoder().encode(JSON.stringify(sortKeys(data)));
     const digest = await crypto.subtle.digest('SHA-256', bytes);
@@ -81,51 +92,97 @@ export async function exportBackup(db, saveFile, filename) {
     }
 }
 
+async function planImport(db, data, names) {
+    const additions = [];
+    const conflicts = [];
+    const blocked = [];
+    const blockedCustomers = new Set();
+    const blockedProducts = new Set();
+    const blockedVendors = new Set();
+    const blockedVendorLedgers = new Set();
+    let matched = 0;
+    let keptSettings = 0;
+
+    for (const name of names) {
+        const current = await db.table(name).toArray();
+        const byId = new Map(current.map(row => [row.id, row]));
+        const aliases = Object.hasOwn(billingCodes, name) ? billingCodes[name] : null;
+        for (const row of data[name]) {
+            const alternate = typeof row.id === 'number' ? String(row.id) : Number(row.id);
+            const existing = byId.get(row.id) ??
+                (String(alternate) === String(row.id) ? byId.get(alternate) : undefined);
+            if (existing !== undefined) {
+                if (recordsMatch(existing, row, aliases !== null)) {
+                    matched++;
+                } else if (name === 'settings') {
+                    keptSettings++;
+                } else {
+                    conflicts.push(`${name} #${row.id}`);
+                    if (name === 'customers') blockedCustomers.add(String(row.id));
+                    if (name === 'products') blockedProducts.add(String(row.id));
+                    if (name === 'vendors') blockedVendors.add(String(row.id));
+                    if (name === 'vendor_purchases') {
+                        blockedVendorLedgers.add(String(row.vendorId));
+                        blockedVendorLedgers.add(String(existing.vendorId));
+                    }
+                }
+                continue;
+            }
+            const customerBlocked = (name === 'sales' || name === 'payments') &&
+                blockedCustomers.has(String(row.customerId));
+            const productBlocked = name === 'sales' && Array.isArray(row.items) &&
+                row.items.some(item => blockedProducts.has(String(item?.productId)));
+            const vendorBlocked = (name === 'vendor_purchases' || name === 'vendor_payments') &&
+                blockedVendors.has(String(row.vendorId));
+            const allocationBlocked = name === 'vendor_payments' &&
+                blockedVendorLedgers.has(String(row.vendorId));
+            if (customerBlocked || productBlocked || vendorBlocked || allocationBlocked) {
+                blocked.push(`${name} #${row.id}`);
+                continue;
+            }
+            const entry = aliases ? { ...row, code: assignBillingCode(row, null, aliases, current) } : row;
+            additions.push({ name, entry });
+            if (aliases) current.push(entry);
+        }
+    }
+    return { additions, conflicts, blocked, matched, keptSettings };
+}
+
+function describeConflicts(records) {
+    return records.slice(0, 5).join(', ') + (records.length > 5 ? ', …' : '');
+}
+
 export async function importBackup(db, file, confirmImport) {
     try {
-        const data = JSON.parse(await file.text());
+        const contents = await file.text();
+        const data = JSON.parse(contents.replace(/^\uFEFF/, ''));
         const names = await readBackup(data);
-        const warning = data.version === 1
-            ? '\n\nThis is a partial backup. Missing tables must be exported from the original app to recover their records.'
-            : data.sha256 === undefined
-                ? '\n\nThis older file has no checksum. All eight tables are present.'
-                : '\n\nThe file checksum matches.';
-        if (!confirmImport(`Import missing records from this file?\n\n${describeTables(data)}${warning}\n\nIf an existing business record differs, the import will stop.`)) {
+        const tables = names.map(name => db.table(name));
+        const preview = await db.transaction('r', tables, () => planImport(db, data, names));
+        const { additions, conflicts, blocked, matched, keptSettings } = preview;
+        const details = [
+            data.version === 1 ? 'This is a partial backup.' : '',
+            conflicts.length ? `Keep ${conflicts.length} differing local records: ${describeConflicts(conflicts)}.` : '',
+            blocked.length ? `Leave out ${blocked.length} linked backup records: ${describeConflicts(blocked)}.` : '',
+            keptSettings ? 'Keep existing company settings.' : '',
+        ].filter(Boolean).join('\n');
+        if (!confirmImport(`Import ${additions.length} new records?\n\n${matched} already matched.${details ? `\n${details}` : ''}`)) {
             return { success: false, message: 'Import cancelled.' };
         }
 
-        let added = 0;
-        let skipped = 0;
-        let keptSettings = 0;
-        await db.transaction('rw', names.map(name => db.table(name)), async () => {
-            for (const name of names) {
-                const table = db.table(name);
-                const aliases = Object.hasOwn(billingCodes, name) ? billingCodes[name] : null;
-                const catalog = aliases ? await table.toArray() : null;
-                for (const row of data[name]) {
-                    const alternateId = typeof row.id === 'number' ? String(row.id) : Number(row.id);
-                    const existing = await table.get(row.id) ??
-                        (String(alternateId) === String(row.id) ? await table.get(alternateId) : undefined);
-                    if (existing === undefined) {
-                        const entry = aliases ? { ...row, code: assignBillingCode(row, null, aliases, catalog) } : row;
-                        await table.add(entry);
-                        catalog?.push(entry);
-                        added++;
-                    } else if (JSON.stringify(sortKeys(existing)) === JSON.stringify(sortKeys(
-                        aliases && (!row.code || !existing.code) ? { ...row, code: existing.code } : row
-                    ))) {
-                        skipped++;
-                    } else if (name === 'settings') {
-                        keptSettings++;
-                    } else {
-                        throw new Error(`Record ${row.id} in ${name} differs from the current data.`);
-                    }
-                }
+        await db.transaction('rw', tables, async () => {
+            const latest = await planImport(db, data, names);
+            if (JSON.stringify(latest) !== JSON.stringify(preview)) {
+                throw new Error('Data changed after the preview. Select the backup again.');
+            }
+            for (const { name, entry } of latest.additions) {
+                await db.table(name).add(entry);
             }
         });
-        const legacyNote = data.version === 1 ? ' The file was partial.' : '';
-        const settingsNote = keptSettings ? ' Existing company settings were kept.' : '';
-        return { success: true, message: `Imported ${added} records on this device. ${skipped} already matched.${legacyNote}${settingsNote}` };
+        return {
+            success: true,
+            message: `Imported ${additions.length} records. ${matched} already matched.${details ? `\n\n${details}` : ''}`,
+        };
     } catch (error) {
         console.error('Import failed:', error);
         return { success: false, message: `Import stopped. No records were changed. ${error.message}` };
