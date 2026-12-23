@@ -33,18 +33,43 @@ export default function Reports() {
     const [showDetails, setShowDetails] = useState(false);
     const componentRef = useRef();
 
-    // Fetch data
-    const sales = useLiveQuery(() => getReportSales(db.sales, dateRange), [dateRange.start, dateRange.end]);
+    const [loadAttempt, setLoadAttempt] = useState(0);
+    const reportData = useLiveQuery(async () => {
+        if (showChart) return null;
 
-    const collections = useLiveQuery(async () => {
-        const entries = await db.payments.where('date').between(dateRange.start, dateRange.end, true, true).toArray();
-        return entries.reduce((total, payment) => total + (Number(payment.amount) || 0), 0);
-    }, [dateRange.start, dateRange.end]);
-
-    const products = useLiveQuery(() => db.products.toArray());
-    const customers = useLiveQuery(() => db.customers.toArray());
-    const vendors = useLiveQuery(() => db.vendors.toArray());
-    const vendorBills = useLiveQuery(() => db.vendor_purchases.toArray());
+        let timeout;
+        try {
+            // Queue the reads together in one IndexedDB transaction.
+            const reads = db.transaction('r', [
+                db.sales, db.payments, db.products, db.customers, db.vendors, db.vendor_purchases,
+            ], () => Promise.all([
+                getReportSales(db.sales, dateRange),
+                getReportSales(db.payments, dateRange),
+                db.products.toArray(),
+                db.customers.toArray(),
+                db.vendors.toArray(),
+                db.vendor_purchases.toArray(),
+            ]));
+            const [sales, payments, products, customers, vendors, vendorBills] = await Promise.race([
+                reads,
+                new Promise((_, reject) => {
+                    timeout = setTimeout(() => reject(new Error('Report data read timed out')), 10000);
+                }),
+            ]);
+            return {
+                sales, products, customers, vendors, vendorBills,
+                collections: payments.reduce((total, payment) => total + (Number(payment.amount) || 0), 0),
+                loadAttempt,
+            };
+        } catch (error) {
+            console.error('Could not load reports', error);
+            return { failed: true, loadAttempt };
+        } finally {
+            clearTimeout(timeout);
+        }
+    }, [dateRange.start, dateRange.end, showChart, loadAttempt]);
+    const currentReport = reportData?.loadAttempt === loadAttempt ? reportData : null;
+    const { sales, collections, products, customers, vendors, vendorBills } = currentReport ?? {};
 
     const handlePrint = useReactToPrint({
         contentRef: componentRef,
@@ -211,7 +236,20 @@ export default function Reports() {
     };
 
 
-    if (!stats && !showChart) return <div className="p-8 text-center">Loading reports...</div>;
+    if (!stats && !showChart) {
+        return currentReport?.failed ? (
+            <div className="p-8 text-center">
+                <p role="alert">Reports couldn’t read the local database.</p>
+                <button
+                    type="button"
+                    onClick={() => setLoadAttempt(attempt => attempt + 1)}
+                    className="mt-4 rounded-md bg-blue-600 px-4 py-2 text-white"
+                >
+                    Retry
+                </button>
+            </div>
+        ) : <div className="p-8 text-center" role="status">Loading reports…</div>;
+    }
 
     return (
         <div className="p-4 max-w-6xl mx-auto pb-24">
