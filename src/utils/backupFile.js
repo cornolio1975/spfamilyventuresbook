@@ -117,6 +117,8 @@ export async function exportBackup(db, saveFile, filename) {
 async function planImport(db, data, names) {
     const additions = [];
     const invoiceUpdates = [];
+    const billUpdates = [];
+    const duplicateBills = [];
     const conflicts = [];
     const blocked = [];
     const blockedCustomers = new Set();
@@ -130,6 +132,9 @@ async function planImport(db, data, names) {
         const current = await db.table(name).toArray();
         const byId = new Map(current.map(row => [row.id, row]));
         const aliases = Object.hasOwn(billingCodes, name) ? billingCodes[name] : null;
+        const verifiedBills = name === 'vendor_purchases' && data.version === 2 && Boolean(data.sha256);
+        const backupBillIds = verifiedBills ? new Set(data[name].map(row => String(row.id))) : null;
+        const localOnlyBills = verifiedBills ? current.filter(row => !backupBillIds.has(String(row.id))) : [];
         for (const row of data[name]) {
             const alternate = typeof row.id === 'number' ? String(row.id) : Number(row.id);
             const existing = byId.get(row.id) ??
@@ -138,6 +143,14 @@ async function planImport(db, data, names) {
                 blockedCustomers.has(String(row.customerId));
             const productBlocked = name === 'sales' && Array.isArray(row.items) &&
                 row.items.some(item => blockedProducts.has(String(item?.productId)));
+            if (verifiedBills && !blockedVendors.has(String(row.vendorId))) {
+                // Only reconcile an unambiguous reissued bill with identical business fields.
+                const copies = localOnlyBills.filter(bill => recordsMatch(bill, row, false));
+                if (copies.length === 1 && data[name].filter(bill => recordsMatch(bill, row, false)).length === 1 &&
+                    (existing === undefined || recordsMatch(existing, row, false))) {
+                    duplicateBills.push(copies[0].id);
+                }
+            }
             if (existing !== undefined) {
                 if (recordsMatch(existing, row, aliases !== null)) {
                     matched++;
@@ -145,6 +158,10 @@ async function planImport(db, data, names) {
                     existing.customerId != null && String(existing.customerId) === String(row.customerId) &&
                     !customerBlocked && !productBlocked) {
                     invoiceUpdates.push({ existing, incoming: { ...row, id: existing.id } });
+                } else if (verifiedBills && row.vendorId != null &&
+                    String(existing.vendorId) === String(row.vendorId) && existing.date === row.date &&
+                    !blockedVendors.has(String(row.vendorId))) {
+                    billUpdates.push({ existing, incoming: { ...row, id: existing.id } });
                 } else if (name === 'settings') {
                     keptSettings++;
                 } else {
@@ -174,7 +191,7 @@ async function planImport(db, data, names) {
             if (aliases) current.push(entry);
         }
     }
-    return { additions, invoiceUpdates, conflicts, blocked, matched, keptSettings };
+    return { additions, invoiceUpdates, billUpdates, duplicateBills, conflicts, blocked, matched, keptSettings };
 }
 
 function describeConflicts(records) {
@@ -188,7 +205,7 @@ export async function importBackup(db, file, confirmImport) {
         const names = await readBackup(data);
         const tables = names.map(name => db.table(name));
         const preview = await db.transaction('r', tables, () => planImport(db, data, names));
-        const { additions, invoiceUpdates, conflicts, blocked, matched, keptSettings } = preview;
+        const { additions, invoiceUpdates, billUpdates, duplicateBills, conflicts, blocked, matched, keptSettings } = preview;
         let applyInvoiceUpdates = false;
         if (invoiceUpdates.length) {
             const examples = invoiceUpdates.slice(0, 5).map(({ existing, incoming }) =>
@@ -198,12 +215,21 @@ export async function importBackup(db, file, confirmImport) {
                 `Apply backup versions to ${invoiceUpdates.length} existing invoices?\n\n${examples}${remaining}\n\nThe selected backup may contain older values. Tap Cancel to keep your local versions and continue previewing new records.`
             );
         }
+        const applyBillChanges = (billUpdates.length > 0 || duplicateBills.length > 0) && confirmImport(
+            `Apply ${billUpdates.length} vendor bill corrections and remove ${duplicateBills.length} older duplicate bills?\n\n` +
+            `Corrected bills: ${describeConflicts(billUpdates.map(({ existing }) => '#' + existing.id)) || 'None'}.\n` +
+            `Older copies: ${describeConflicts(duplicateBills.map(id => '#' + id)) || 'None'}.`
+        );
+        if ((billUpdates.length || duplicateBills.length) && !applyBillChanges) {
+            return { success: false, message: 'Import cancelled. No records were changed.' };
+        }
         const updateCount = applyInvoiceUpdates ? invoiceUpdates.length : 0;
         const details = [
             invoiceUpdates.length && !applyInvoiceUpdates ? `Keep ${invoiceUpdates.length} local invoice versions.` : '',
             data.version === 1 ? 'This is a partial backup.' : '',
             conflicts.length ? `Keep ${conflicts.length} differing local records: ${describeConflicts(conflicts)}.` : '',
             blocked.length ? `Leave out ${blocked.length} linked backup records: ${describeConflicts(blocked)}.` : '',
+            applyBillChanges ? `Correct ${billUpdates.length} vendor bills and remove ${duplicateBills.length} older copies.` : '',
             keptSettings ? 'Keep existing company settings.' : '',
         ].filter(Boolean).join('\n');
         if (!confirmImport(`Import ${additions.length} new records and update ${updateCount} existing invoices?\n\n${matched} already matched.${details ? `\n${details}` : ''}`)) {
@@ -217,6 +243,14 @@ export async function importBackup(db, file, confirmImport) {
             }
             for (const { name, entry } of latest.additions) {
                 await db.table(name).add(entry);
+            }
+            if (applyBillChanges) {
+                for (const { incoming } of latest.billUpdates) {
+                    await db.table('vendor_purchases').put(incoming);
+                }
+                for (const id of latest.duplicateBills) {
+                    await db.table('vendor_purchases').delete(id);
+                }
             }
             if (applyInvoiceUpdates) {
                 for (const { incoming } of latest.invoiceUpdates) {
