@@ -1,7 +1,7 @@
 const scope = self.registration.scope;
 const prefix = 'sp-familybook:' + scope + ':';
-const cacheName = prefix + 'b3d9effc456bc19f';
-const assets = new Set(["assets/html2canvas-pro.esm-DtKkrmF-.js","assets/index-BuzK9ekQ.css","assets/index-C3eb6Qa8.js","assets/index-b3d9effc456bc19f.js","assets/index-DY4Qw-r9.js","assets/index-D_qGSDc7.js","assets/logo-dgHSd-ed.jpg","assets/poultry_logo-RsWDEZrg.jpg","assets/vendor-db-CViI1DE6.js","assets/vendor-firebase-DM9Qp84I.js","assets/vendor-react-C88NtW8Y.js","assets/vendor-ui-CBBuJmt5.js","assets/web-7AR2ftFS.js","assets/web-DYONnYrI.js","assets/web-S3RdGshC.js","icon-180.png","icon-192.png","icon-512.png","index.html","manifest.webmanifest","vite.svg"].map(path => new URL(path, scope).href));
+const cacheName = prefix + '674450d910353e41';
+const assets = new Set(["assets/html2canvas-pro.esm-DtKkrmF-.js","assets/index-BuzK9ekQ.css","assets/index-C3eb6Qa8.js","assets/index-674450d910353e41.js","assets/index-DY4Qw-r9.js","assets/index-D_qGSDc7.js","assets/logo-dgHSd-ed.jpg","assets/poultry_logo-RsWDEZrg.jpg","assets/vendor-db-CViI1DE6.js","assets/vendor-firebase-DM9Qp84I.js","assets/vendor-react-C88NtW8Y.js","assets/vendor-ui-CBBuJmt5.js","assets/web-7AR2ftFS.js","assets/web-DYONnYrI.js","assets/web-S3RdGshC.js","icon-180.png","icon-192.png","icon-512.png","index.html","manifest.webmanifest","vite.svg"].map(path => new URL(path, scope).href));
 const home = new URL('index.html', scope).href;
 
 self.addEventListener('install', event => {
