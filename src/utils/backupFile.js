@@ -35,6 +35,12 @@ function recordsMatch(existing, incoming, hasBillingCode) {
     return JSON.stringify(sortKeys(existing)) === JSON.stringify(sortKeys(comparable));
 }
 
+function customerIdentityMatches(existing, incoming, hasBillingCode) {
+    const withoutContactDetails = ({ contact, email, address, ...identity }) => identity;
+    return typeof existing.name === 'string' && Boolean(existing.name.trim()) &&
+        recordsMatch(withoutContactDetails(existing), withoutContactDetails(incoming), hasBillingCode);
+}
+
 async function checksum(data) {
     const bytes = new TextEncoder().encode(JSON.stringify(sortKeys(data)));
     const digest = await crypto.subtle.digest('SHA-256', bytes);
@@ -143,7 +149,9 @@ async function planImport(db, data, names) {
                     keptSettings++;
                 } else {
                     conflicts.push(`${name} #${row.id}`);
-                    if (name === 'customers') blockedCustomers.add(String(row.id));
+                    if (name === 'customers' && !customerIdentityMatches(existing, row, aliases !== null)) {
+                        blockedCustomers.add(String(row.id));
+                    }
                     if (name === 'products') blockedProducts.add(String(row.id));
                     if (name === 'vendors') blockedVendors.add(String(row.id));
                     if (name === 'vendor_purchases') {
