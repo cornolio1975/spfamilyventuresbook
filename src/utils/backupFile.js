@@ -1,3 +1,4 @@
+import { formatDateShort } from './dateUtils.js';
 import billingCodes from '../data/billingCodes.json';
 import { assignBillingCode } from './billingCatalogCodes.js';
 const collections = [
@@ -6,7 +7,7 @@ const collections = [
 ];
 const legacyCollections = collections.slice(0, 4);
 const labels = [
-    'Customers', 'Products', 'Sales', 'Company settings',
+    'Customers', 'Products', 'Invoices (all dates)', 'Company settings',
     'Vendors', 'Vendor bills', 'Customer payments', 'Vendor payments',
 ];
 
@@ -70,21 +71,36 @@ async function readBackup(data) {
 export async function exportBackup(db, saveFile, filename) {
     try {
         const tables = collections.map(name => db.table(name));
-        const rows = await db.transaction('r', tables, () => Promise.all(tables.map(table => table.toArray())));
+        const { rows, invoiceCount } = await db.transaction('r', tables, async () => {
+            const rows = await Promise.all(tables.map(table => table.toArray()));
+            const invoiceCount = await db.table('sales').count();
+            return { rows, invoiceCount };
+        });
+        const exportedAt = new Date();
         const data = JSON.parse(JSON.stringify({
             version: 2,
-            timestamp: new Date().toISOString(),
+            timestamp: exportedAt.toISOString(),
             ...Object.fromEntries(collections.map((name, index) => [name, rows[index]])),
         }));
         data.sha256 = await checksum(data);
         const file = JSON.stringify(data, null, 2);
-        await readBackup(JSON.parse(file));
-
-        await saveFile(new Blob([file], { type: 'application/json' }), filename);
+        const savedData = JSON.parse(file);
+        await readBackup(savedData);
+        if (savedData.sales.length !== invoiceCount) {
+            return {
+                success: false,
+                message: `Backup stopped. The file contains ${savedData.sales.length} invoices and the database contains ${invoiceCount}. Try exporting again.`,
+            };
+        }
+        const today = formatDateShort(exportedAt);
+        const todayCount = savedData.sales.filter(sale => sale.date === today).length;
+        const exportTime = exportedAt.toISOString().slice(11, 23).replace(/[:.]/g, '');
+        const uniqueFilename = filename.replace(/\.json$/i, `_${exportTime}Z.json`);
+        await saveFile(new Blob([file], { type: 'application/json' }), uniqueFilename);
 
         return {
             success: true,
-            message: `Verified backup generated.\n\n${describeTables(data)}\n\nCheck that the file is saved before importing it on another device.`,
+            message: `Verified backup generated.\n\n${describeTables(savedData)}\nInvoices dated ${today}: ${todayCount}\n\nCheck that the file is saved before importing it on another device.`,
         };
     } catch (error) {
         console.error('Export failed:', error);
