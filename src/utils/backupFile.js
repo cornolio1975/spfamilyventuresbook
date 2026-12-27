@@ -110,6 +110,7 @@ export async function exportBackup(db, saveFile, filename) {
 
 async function planImport(db, data, names) {
     const additions = [];
+    const invoiceUpdates = [];
     const conflicts = [];
     const blocked = [];
     const blockedCustomers = new Set();
@@ -127,9 +128,17 @@ async function planImport(db, data, names) {
             const alternate = typeof row.id === 'number' ? String(row.id) : Number(row.id);
             const existing = byId.get(row.id) ??
                 (String(alternate) === String(row.id) ? byId.get(alternate) : undefined);
+            const customerBlocked = (name === 'sales' || name === 'payments') &&
+                blockedCustomers.has(String(row.customerId));
+            const productBlocked = name === 'sales' && Array.isArray(row.items) &&
+                row.items.some(item => blockedProducts.has(String(item?.productId)));
             if (existing !== undefined) {
                 if (recordsMatch(existing, row, aliases !== null)) {
                     matched++;
+                } else if (name === 'sales' && data.version === 2 && data.sha256 &&
+                    existing.customerId != null && String(existing.customerId) === String(row.customerId) &&
+                    !customerBlocked && !productBlocked) {
+                    invoiceUpdates.push({ existing, incoming: { ...row, id: existing.id } });
                 } else if (name === 'settings') {
                     keptSettings++;
                 } else {
@@ -144,10 +153,6 @@ async function planImport(db, data, names) {
                 }
                 continue;
             }
-            const customerBlocked = (name === 'sales' || name === 'payments') &&
-                blockedCustomers.has(String(row.customerId));
-            const productBlocked = name === 'sales' && Array.isArray(row.items) &&
-                row.items.some(item => blockedProducts.has(String(item?.productId)));
             const vendorBlocked = (name === 'vendor_purchases' || name === 'vendor_payments') &&
                 blockedVendors.has(String(row.vendorId));
             const allocationBlocked = name === 'vendor_payments' &&
@@ -161,7 +166,7 @@ async function planImport(db, data, names) {
             if (aliases) current.push(entry);
         }
     }
-    return { additions, conflicts, blocked, matched, keptSettings };
+    return { additions, invoiceUpdates, conflicts, blocked, matched, keptSettings };
 }
 
 function describeConflicts(records) {
@@ -175,14 +180,25 @@ export async function importBackup(db, file, confirmImport) {
         const names = await readBackup(data);
         const tables = names.map(name => db.table(name));
         const preview = await db.transaction('r', tables, () => planImport(db, data, names));
-        const { additions, conflicts, blocked, matched, keptSettings } = preview;
+        const { additions, invoiceUpdates, conflicts, blocked, matched, keptSettings } = preview;
+        let applyInvoiceUpdates = false;
+        if (invoiceUpdates.length) {
+            const examples = invoiceUpdates.slice(0, 5).map(({ existing, incoming }) =>
+                `#${existing.id}: ${existing.date} / RM ${existing.subtotal ?? existing.grandTotal} → ${incoming.date} / RM ${incoming.subtotal ?? incoming.grandTotal}`).join('\n');
+            const remaining = invoiceUpdates.length > 5 ? `\nAnd ${invoiceUpdates.length - 5} more.` : '';
+            applyInvoiceUpdates = confirmImport(
+                `Apply backup versions to ${invoiceUpdates.length} existing invoices?\n\n${examples}${remaining}\n\nThe selected backup may contain older values. Tap Cancel to keep your local versions and continue previewing new records.`
+            );
+        }
+        const updateCount = applyInvoiceUpdates ? invoiceUpdates.length : 0;
         const details = [
+            invoiceUpdates.length && !applyInvoiceUpdates ? `Keep ${invoiceUpdates.length} local invoice versions.` : '',
             data.version === 1 ? 'This is a partial backup.' : '',
             conflicts.length ? `Keep ${conflicts.length} differing local records: ${describeConflicts(conflicts)}.` : '',
             blocked.length ? `Leave out ${blocked.length} linked backup records: ${describeConflicts(blocked)}.` : '',
             keptSettings ? 'Keep existing company settings.' : '',
         ].filter(Boolean).join('\n');
-        if (!confirmImport(`Import ${additions.length} new records?\n\n${matched} already matched.${details ? `\n${details}` : ''}`)) {
+        if (!confirmImport(`Import ${additions.length} new records and update ${updateCount} existing invoices?\n\n${matched} already matched.${details ? `\n${details}` : ''}`)) {
             return { success: false, message: 'Import cancelled.' };
         }
 
@@ -194,10 +210,15 @@ export async function importBackup(db, file, confirmImport) {
             for (const { name, entry } of latest.additions) {
                 await db.table(name).add(entry);
             }
+            if (applyInvoiceUpdates) {
+                for (const { incoming } of latest.invoiceUpdates) {
+                    await db.table('sales').put(incoming);
+                }
+            }
         });
         return {
             success: true,
-            message: `Imported ${additions.length} records. ${matched} already matched.${details ? `\n\n${details}` : ''}`,
+            message: `Imported ${additions.length} new records and updated ${updateCount} invoices. ${matched} already matched.${details ? `\n\n${details}` : ''}`,
         };
     } catch (error) {
         console.error('Import failed:', error);
